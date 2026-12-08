@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#080b12"><title>JAMPIR PUMP/DUMP PRO WEB</title>
+<style>
+:root{color-scheme:dark;--bg:#080b12;--panel:#101722;--line:#202b3b;--muted:#91a0b5;--green:#21d69a;--red:#ff596b;--yellow:#f5c451}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#eef4fb;font:14px system-ui,Arial}header{padding:18px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:18px;margin:0}small,.muted{color:var(--muted)}main{max-width:1200px;margin:auto;padding:16px}.status{display:flex;gap:8px;align-items:center}.dot{width:8px;height:8px;border-radius:50%;background:var(--yellow)}.dot.on{background:var(--green)}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}.panel,.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px}.stat b{display:block;font-size:22px;margin-top:6px}.controls{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}input,select,button{background:#121c29;color:#eef4fb;border:1px solid #2b394d;border-radius:8px;padding:10px;font:inherit}button{cursor:pointer}button.primary{background:#183b35;border-color:#246c57}button:disabled{opacity:.5}.tabs{display:flex;gap:8px;flex-wrap:wrap}.tabs button.active{border-color:#5e7898;background:#1a2a3c}.tablewrap{overflow:auto}.table{width:100%;border-collapse:collapse;min-width:650px}.table th,.table td{text-align:left;padding:11px 9px;border-bottom:1px solid var(--line);white-space:nowrap}.table th{color:var(--muted);font-weight:600}.long{color:var(--green)}.short{color:var(--red)}.neutral{color:var(--yellow)}.pill{padding:4px 8px;border-radius:99px;background:#1b2938}.empty{text-align:center;padding:35px;color:var(--muted)}.foot{margin:16px 0;color:var(--muted);font-size:12px;line-height:1.5}.toast{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#1b2938;border:1px solid #40516a;border-radius:10px;padding:10px 14px;display:none;max-width:90vw}.signal{border-left:3px solid var(--green)}.signal.dump{border-left-color:var(--red)}@media(max-width:650px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}header{align-items:flex-start}h1{font-size:16px}}
+</style></head>
+<body>
+<header><div><h1>JAMPIR PUMP/DUMP PRO WEB</h1><small>Binance Futures · Tarayıcı içi canlı izleme</small></div><div class="status"><span id="dot" class="dot"></span><span id="status">Bağlantı hazırlanıyor…</span></div></header>
+<main>
+<div class="stats">
+<div class="stat"><small>İzlenen USDT Perpetual</small><b id="symbols">—</b></div>
+<div class="stat"><small>PUMP uyarıları</small><b class="long" id="pumpCount">0</b></div>
+<div class="stat"><small>DUMP uyarıları</small><b class="short" id="dumpCount">0</b></div>
+<div class="stat"><small>Son güncelleme</small><b id="updated">—</b></div>
+</div>
+<div class="controls">
+<input id="search" placeholder="Coin ara (BTCUSDT)…" aria-label="Coin ara">
+<select id="filter"><option value="ALL">Tüm hareketler</option><option value="PUMP">PUMP</option><option value="DUMP">DUMP</option></select>
+<button id="sound" class="primary">Sesi etkinleştir</button><button id="notify">Bildirim izni</button>
+</div>
+<div class="panel">
+<div class="tabs"><button class="active" data-tab="alerts">Uyarılar</button><button data-tab="watch">İzlenen coinler</button></div>
+<div class="tablewrap"><table class="table"><thead><tr><th>Coin</th><th>Yön</th><th>1 dk hareket</th><th>Hacim oranı</th><th>Puan</th><th>Fiyat</th><th>Gözlem</th></tr></thead><tbody id="rows"><tr><td colspan="7" class="empty">Binance verileri bekleniyor…</td></tr></tbody></table></div>
+</div>
+<p class="foot">Eşikler: PUMP +%2 / DUMP -%2 ve 1.2x hacim. Minimum puan 70/100. İlk sürümde puan; fiyat hareketi ve hacim verisinin birlikte değerlendirilmesidir. Bu panel açık kaldığı sürece çalışır. Tarayıcı kapatılırsa tarama durur. Bu bir işlem tavsiyesi değildir; otomatik emir ve Telegram bağlantısı yoktur.</p>
+</main><div id="toast" class="toast"></div>
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+let socket=null, symbols=[], latest={}, alerts=[], soundOn=false, audio=null, tab='alerts', pump=0,dump=0, started=false;
+const seen=new Map(), windows=new Map();
+function status(s,on=false){$('status').textContent=s;$('dot').className='dot'+(on?' on':'')}
+function toast(s){$('toast').textContent=s;$('toast').style.display='block';setTimeout(()=>$('toast').style.display='none',2600)}
+function beep(){if(!soundOn||!audio)return;try{const o=audio.createOscillator(),g=audio.createGain();o.connect(g);g.connect(audio.destination);o.frequency.value=660;g.gain.value=.06;o.start();o.stop(audio.currentTime+.16)}catch(e){}}
+function priceFmt(x){return Number(x).toPrecision(7)}
+function score(change,ratio){let a=Math.min(50,Math.abs(change)*18),b=Math.min(50,Math.max(0,ratio-1)*25);return Math.round(a+b)}
+function draw(){
+ const q=$('search').value.trim().toUpperCase(), f=$('filter').value;
+ let list=(tab==='alerts'?alerts:Object.values(latest)).filter(x=>(!q||x.s.includes(q))&&(f==='ALL'||x.dir===f));
+ list=list.slice(0,300);
+ $('rows').innerHTML=list.length?list.map(x=>`<tr><td><b>${x.s}</b></td><td class="${x.dir==='PUMP'?'long':x.dir==='DUMP'?'short':'neutral'}">${x.dir||'—'}</td><td class="${x.change>=0?'long':'short'}">${x.change>=0?'+':''}${x.change.toFixed(2)}%</td><td>${x.ratio.toFixed(2)}x</td><td>${x.score}/100</td><td>${priceFmt(x.price)}</td><td>${x.time||'Canlı'}</td></tr>`).join(''):`<tr><td colspan="7" class="empty">Henüz eşik üstü uyarı yok.</td></tr>`;
+ $('pumpCount').textContent=pump;$('dumpCount').textContent=dump;
+}
+function connect(){
+ if(socket)socket.close();status('Binance bağlantısı kuruluyor…');
+ socket=new WebSocket('wss://fstream.binance.com/ws/!ticker@arr');
+ socket.onopen=()=>status('Binance canlı bağlantı aktif',true);
+ socket.onmessage=ev=>{
+  let data;try{data=JSON.parse(ev.data)}catch(e){return}
+  const now=Date.now();
+  for(const t of data){
+   if(!t.s||!t.s.endsWith('USDT'))continue;
+   const price=+t.c, qv=+t.q;
+   if(!Number.isFinite(price)||price<=0||!Number.isFinite(qv))continue;
+   let w=windows.get(t.s);
+   if(!w){windows.set(t.s,{price0:price,qv0:qv,lastQv:qv,volume:0,at:now,history:[],price,change:0,ratio:0});continue}
+   w.volume+=Math.max(0,qv-w.lastQv);w.lastQv=qv;w.price=price;
+   if(now-w.at>=15000){
+    const change=((price-w.price0)/w.price0)*100;
+    const baseline=w.history.length?w.history.reduce((a,b)=>a+b,0)/w.history.length:0;
+    const ratio=baseline>0?w.volume/baseline:0;
+    const item={s:t.s,price,change,ratio,score:score(change,ratio),dir:'',time:new Date(now).toLocaleTimeString('tr-TR')};
+    latest[t.s]=item;
+    const direction=change>=2?'PUMP':change<=-2?'DUMP':'';
+    if(direction && ratio>=1.2 && item.score>=70 && baseline>0){
+     const key=t.s+direction, prev=seen.get(key)||0;
+     if(now-prev>60000){item.dir=direction;alerts.unshift(item);alerts=alerts.slice(0,500);seen.set(key,now);if(direction==='PUMP')pump++;else dump++;beep();notify(item);}
+    }
+    w.history.push(w.volume);if(w.history.length>4)w.history.shift();
+    w.price0=price;w.qv0=qv;w.volume=0;w.at=now;
+   }
+  }
+  $('symbols').textContent=Object.keys(latest).length;$('updated').textContent=new Date().toLocaleTimeString('tr-TR');draw();
+ };
+ socket.onerror=()=>status('Bağlantı hatası — yeniden deneniyor');
+ socket.onclose=()=>{status('Bağlantı koptu — yeniden bağlanıyor');setTimeout(connect,5000)};
+}
+function notify(x){if('Notification'in window&&Notification.permission==='granted')new Notification('JAMPIR '+x.dir,{body:`${x.s} · ${x.change.toFixed(2)}% · ${x.score}/100`})}
+$('sound').onclick=()=>{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();soundOn=true;$('sound').textContent='Ses açık';toast('Uyarı sesi etkinleştirildi')};
+$('notify').onclick=async()=>{if(!('Notification'in window)){toast('Bu tarayıcı bildirimleri desteklemiyor');return}let p=await Notification.requestPermission();toast(p==='granted'?'Bildirim izni verildi':'Bildirim izni verilmedi')};
+$('search').oninput=draw;$('filter').onchange=draw;
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));draw()});
+connect();
+})();
+</script></body></html>
